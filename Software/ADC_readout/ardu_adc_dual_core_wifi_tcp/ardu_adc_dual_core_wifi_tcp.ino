@@ -50,7 +50,7 @@ float ADC_chan_voltage[8];
 _adcConfE* adcConfRead;
                             
 
-struct chanData_float *chanData_send_ptr;
+volatile uint32_t droppedSamples = 0;   // samples lost because the queue was full (counted in the ISR)
 
 
 
@@ -63,30 +63,24 @@ struct chanData_float *chanData_send_ptr;
 // faultbits and time of aquisition (in regards to system startup) in a queue
 
 void  IRAM_ATTR DRDY_read_int_handle(){
-    
-    ADS131E08_send_rdata_cmd(ADS131E08_ADC20);    
-    
-    chanData_send_ptr = (struct chanData_float*) malloc(sizeof(struct chanData_float));
-    if (chanData_send_ptr != NULL) {
+    // timestamp first: taken right at the DRDY interrupt, before the SPI transfer (less jitter)
+    const float timestamp_us = (float) esp_timer_get_time();
+
+    ADS131E08_send_rdata_cmd(ADS131E08_ADC20);
+
+    struct chanData_float s;                                                 // sample lives on the stack, the queue copies it (no malloc in the ISR)
     for (int i = 0; i < NUMB_ADC_CH; i++) {
-       chanData_send_ptr->chan[i][0] = adcConfRead->rxBuf[3*i+4];           //reading out the 24-bits of data per channel
-       chanData_send_ptr->chan[i][1] = adcConfRead->rxBuf[3*i+5];
-       chanData_send_ptr->chan[i][2] = adcConfRead->rxBuf[3*i+6];
+       s.chan[i][0] = adcConfRead->rxBuf[3*i+4];                             //reading out the 24-bits of data per channel
+       s.chan[i][1] = adcConfRead->rxBuf[3*i+5];
+       s.chan[i][2] = adcConfRead->rxBuf[3*i+6];
     }
 
-    chanData_send_ptr->faultp = (adcConfRead->rxBuf[1] & 0x0F) << 4 + (adcConfRead->rxBuf[2] & 0xF0) >> 4;
-    chanData_send_ptr->faultn = (adcConfRead->rxBuf[2] & 0x0F) << 4 + (adcConfRead->rxBuf[3] & 0xF0) >> 4;
+    s.faultp = ((adcConfRead->rxBuf[1] & 0x0F) << 4) | ((adcConfRead->rxBuf[2] & 0xF0) >> 4);
+    s.faultn = ((adcConfRead->rxBuf[2] & 0x0F) << 4) | ((adcConfRead->rxBuf[3] & 0xF0) >> 4);
 
-    union {
-    float float_variable;
-    byte temp_array[4];
-    } u;
+    memcpy(s.chan[8], &timestamp_us, 4);                                     //ninth entry stores time (float32, microseconds since startup)
 
-    u.float_variable = (float) esp_timer_get_time();
-    memcpy(chanData_send_ptr->chan[8], u.temp_array, 4);
-
-    xQueueSendFromISR(datatransferQueue, (void *) &chanData_send_ptr, NULL);
-    }
+    if (xQueueSendFromISR(datatransferQueue, &s, NULL) != pdTRUE) droppedSamples++;   //queue full: count the lost sample
     
 
 }
@@ -326,20 +320,24 @@ void sendTaskCode(void* params){
     xTaskCreatePinnedToCore(aquireTaskCode, "aquireTask", 8192, NULL, 1, &aquireTask, 1);         //start collecting data
     client.flush();
     
+    uint32_t lastDropped = 0;
     for(int i = 0; i < measurecnt.cntnmbr;){                                                      //this loop ends the measurement after the set amount of samples
       if(client.read() >= 0) break;                                                               //exit measurement loop, if client sends something
       
       if(uxQueueSpacesAvailable(datatransferQueue) > 448)vTaskDelay(1);
       else{
       for(int j = 0; j < 64; j++){                                                                //this loop wil wait for a package of 64 samples to be available and package them into the buffer
-        struct chanData_float *chanData_recv_ptr;
-        if(xQueueReceive(datatransferQueue, &(chanData_recv_ptr), portMAX_DELAY)){
-          convert_data(chanData_recv_ptr, amparr);
+        struct chanData_float rx;
+        if(xQueueReceive(datatransferQueue, &rx, portMAX_DELAY)){
+          convert_data(&rx, amparr);
           for(int i = 0; i < 9; i++){
-            memcpy(buffer + (4 * i) + (36*j), &chanData_recv_ptr->chan[i], 4);   
+            memcpy(buffer + (4 * i) + (36*j), &rx.chan[i], 4);   
           }
-          free(chanData_recv_ptr);
         }
+      }
+      if(droppedSamples != lastDropped){                                                                   //report lost samples (counted in the ISR) from the task
+        Serial.printf("WARNING: %lu samples dropped (queue full)\n", (unsigned long)droppedSamples);
+        lastDropped = droppedSamples;
       }
       client.write(buffer, sizeof(buffer));                                                      //sending out buffer to MATLAB client via TCP
       i += 64;
@@ -434,8 +432,9 @@ void setup() {
 
 
 
-  datatransferQueue = xQueueCreate(512, sizeof(struct chanData_float *));                //setting up queue to send data from aquisirion ISR to the task converting it and sending it out via WiFi 
+  datatransferQueue = xQueueCreate(512, sizeof(struct chanData_float));                //setting up queue to send data from aquisirion ISR to the task converting it and sending it out via WiFi 
   if(datatransferQueue == NULL) Serial.println("Queue not initialized");
+  else Serial.printf("Queue: 512 samples, free heap %u B, largest free block %u B\n", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
   xTaskCreatePinnedToCore(sendTaskCode, "sendTask", 8192, NULL, 1, &sendTask, 0);        //start the task that sends out data on core 0, this task will start the other task/ ISR
 }
 
