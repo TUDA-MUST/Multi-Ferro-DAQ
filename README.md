@@ -7,6 +7,7 @@
 [![Badge_must](https://img.shields.io/badge/Made_by-MUST-blue)](https://www.etit.tu-darmstadt.de/must/home_must/index.en.jsp)
 [![Badge](https://img.shields.io/badge/Built%20w%2F-KiCad-blue)](https://www.kicad.org/)
 [![DOI](https://zenodo.org/badge/868977250.svg)](https://doi.org/10.5281/zenodo.24343791)
+[![Badge OSHWA](https://img.shields.io/badge/OSHWA-DE000179-orange)](https://certification.oshwa.org/de000179)
 
 **Wearable 8-channel charge amplifier and data acquisition system for piezoelectric and electret sensors.**
 
