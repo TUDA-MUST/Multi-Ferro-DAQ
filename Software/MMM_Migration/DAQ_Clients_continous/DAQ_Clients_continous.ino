@@ -81,19 +81,19 @@ void  IRAM_ATTR DRDY_read_int_handle(){
 
     ADS131E08_send_rdata_cmd(ADS131E08_ADC20);
 
-    struct chanData_float s;                                                 // sample lives on the stack, the queue copies it (no malloc in the ISR)
+    struct chanData_float chanData_send;                                                 // sample lives on the stack, the queue copies it (no malloc in the ISR)
     for (int i = 0; i < NUMB_ADC_CH; i++) {
-       s.chan[i][0] = adcConfRead->rxBuf[3*i+4];                             //reading out the 24-bits of data per channel
-       s.chan[i][1] = adcConfRead->rxBuf[3*i+5];
-       s.chan[i][2] = adcConfRead->rxBuf[3*i+6];
+       chanData_send.chan[i][0] = adcConfRead->rxBuf[3*i+4];                             //reading out the 24-bits of data per channel
+       chanData_send.chan[i][1] = adcConfRead->rxBuf[3*i+5];
+       chanData_send.chan[i][2] = adcConfRead->rxBuf[3*i+6];
     }
 
-    s.faultp = ((adcConfRead->rxBuf[1] & 0x0F) << 4) | ((adcConfRead->rxBuf[2] & 0xF0) >> 4);
-    s.faultn = ((adcConfRead->rxBuf[2] & 0x0F) << 4) | ((adcConfRead->rxBuf[3] & 0xF0) >> 4);
+    chanData_send.faultp = ((adcConfRead->rxBuf[1] & 0x0F) << 4) | ((adcConfRead->rxBuf[2] & 0xF0) >> 4);
+    chanData_send.faultn = ((adcConfRead->rxBuf[2] & 0x0F) << 4) | ((adcConfRead->rxBuf[3] & 0xF0) >> 4);
 
-    memcpy(s.chan[8], &timestamp_us, 4);                                     //ninth entry stores time (float32, microseconds since startup)
+    memcpy(chanData_send.chan[8], &timestamp_us, 4);                                     //ninth entry stores time (float32, microseconds since startup)
 
-    if (xQueueSendFromISR(datatransferQueue, &s, NULL) != pdTRUE) droppedSamples++;   //queue full: count the lost sample
+    if (xQueueSendFromISR(datatransferQueue, &chanData_send, NULL) != pdTRUE) droppedSamples++;   //queue full: count the lost sample
     
 
 }
@@ -482,11 +482,11 @@ void sendTaskCode(void* params){
       else{
       dataPkg.package = buffer;                                                                           //reasign buffer to package after using it for other things
       for(int j = 0; j < BUFFERSIZE; j++){                                                                //this loop wil wait for a package of 64 samples to be available and package them into the buffer
-        struct chanData_float rx;
-        if(xQueueReceive(datatransferQueue, &rx, portMAX_DELAY)){
-          convert_data(&rx, amparr);
+        struct chanData_float chanData_recv;
+        if(xQueueReceive(datatransferQueue, &chanData_recv, portMAX_DELAY)){
+          convert_data(&chanData_recv, amparr);
           for(int i = 0; i < 9; i++){
-            memcpy(dataPkg.package + (4 * i) + (DATASET_SIZE_BYTES*j), &rx.chan[i], 4);   
+            memcpy(dataPkg.package + (4 * i) + (DATASET_SIZE_BYTES*j), &chanData_recv.chan[i], 4);   
           }
         }
       }
